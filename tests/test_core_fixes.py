@@ -227,6 +227,11 @@ class CmeAcquisition(TempDb):
                            request={"url": "https://x/daily_volume_20260910.xlsx"})
         held = collect._volume_files_held(conn, {"20260904"})
         self.assertEqual(held, {"20260907", "20260908", "20260910"})
+        lake.log_fetch(conn, run_id="t2", source="cme_volume", request={"url": "https://x/daily_volume_20260909.xlsx"},
+                       started_at="x", elapsed_ms=1, outcome="rejected")       # rejected again in another run
+        # held once it is more than 30 days old; a recent file is still retried (provisional file, parser fix)
+        self.assertIn("20260909", collect._volume_files_held(conn, {"20260904"}, today=date(2026, 10, 10)))
+        self.assertNotIn("20260909", collect._volume_files_held(conn, {"20260904"}, today=date(2026, 9, 20)))
 
 
 # ================================================================== importer

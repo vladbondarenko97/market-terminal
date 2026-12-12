@@ -15,7 +15,7 @@ MMRI_VERSION = "mmri_v1"            # Gregory Mannarino's Market Risk Indicator
 VMRI_VERSION = "vmri_v1"           # unchanged formula and tiers from tactical_ruling.py
 GEX_VERSION = "gex_v2"              # one parameter set for every ticker (was ±15% scanner / ±10% reader)
 ZERO_GAMMA_VERSION = "zero_gamma_v1"
-FLOW_VERSION = "block_flow_v2"      # Databento side semantics corrected (A = sell aggressor, B = buy aggressor)
+FLOW_VERSION = "block_flow_v3"      # v3: Alpaca SIP trades (all venues, off-exchange share); v2: Databento sides corrected
 MAX_PAIN_VERSION = "max_pain_v2"    # contracts with unknown OI are excluded, coverage recorded
 DIVERGENCE_VERSION = "oi_divergence_v2"
 EXECUTION_VERSION = "execution_v2"  # legacy weights; missing inputs no longer vote as zero
@@ -256,19 +256,24 @@ def normalize_side(raw):
     return DATABENTO_SIDE.get(s, "unknown")
 
 
-def block_flow(trades, *, min_size=BLOCK_MIN_SIZE, limit=None):
-    """Summarize large prints from a Databento trades frame (index = ts_recv/ts_event).
+def block_flow(trades, *, min_size=BLOCK_MIN_SIZE, limit=None, scanned=None):
+    """Summarize large prints from a trades frame (UTC index; price, size, side; optional SIP `exchange`).
 
-    Aggressor volumes use provider semantics only. A separately named VWAP heuristic classifies
-    unknown-side volume and is never mixed into the aggressor totals."""
+    Aggressor volumes use provider semantics only (Databento A/B; the SIP tape has none, side "N"). A separately
+    named VWAP heuristic classifies unknown-side volume and is never mixed into the aggressor totals. With an
+    `exchange` column, prints coded "D" (FINRA ADF/TRF) are the off-exchange (dark pool) share. `scanned` is the
+    number of trades read when `trades` holds only the blocks (the SIP fetch keeps nothing else)."""
+    sip = trades is not None and "exchange" in trades.columns
     base = {"version": FLOW_VERSION, "min_block_size": min_size,
-            "venue_evidence": "not verified: DBEQ.BASIC trades do not establish off-exchange provenance",
+            "venue_evidence": ("SIP exchange code D (FINRA ADF/TRF) = off-exchange print" if sip else
+                               "not verified: DBEQ.BASIC trades do not establish off-exchange provenance"),
             "label": "block-flow proxy (legacy 'dark pool' section)"}
     if trades is None:
         return {**base, "status": "missing", "reason": "trade request failed"}
     n = len(trades)
-    base.update({"trades_captured": n, "limit": limit, "limit_hit": bool(limit and n >= limit)})
-    if n == 0:
+    base.update({"trades_captured": n if scanned is None else scanned, "limit": limit,
+                 "limit_hit": bool(limit and n >= limit)})
+    if n == 0 and not scanned:
         return {**base, "status": "fresh", "reason": "request succeeded; no trades in window",
                 "blocks": 0, "block_volume": 0}
     blocks = trades[trades["size"] >= min_size].copy()
@@ -310,18 +315,24 @@ def block_flow(trades, *, min_size=BLOCK_MIN_SIZE, limit=None):
     status = "partial" if base["limit_hit"] else "fresh"
     if base["limit_hit"]:
         reason = (reason + "; " if reason else "") + f"request limit {limit:,} reached — window may be truncated"
+    off_exchange = {}
+    if sip:
+        off = float(blocks.loc[blocks["exchange"] == "D", "size"].sum())
+        off_exchange = {"off_exchange_volume": off, "off_exchange_share": off / vol}
     recent = []
     for ts, row in blocks.tail(5).iloc[::-1].iterrows():
         recent.append({"time": pd.Timestamp(ts).isoformat(), "price": safe_float(row["price"]),
-                       "size": int(row["size"]), "side_raw": str(row["side"]), "aggressor": row["aggressor"]})
+                       "size": int(row["size"]), "side_raw": str(row["side"]), "aggressor": row["aggressor"],
+                       "exchange": row.get("exchange")})
     idx = pd.to_datetime(trades.index)
     return {**base, "status": status, "reason": reason, "blocks": int(len(blocks)), "block_volume": vol,
             "block_notional": notional, "block_vwap": vwap, "largest_block": float(blocks["size"].max()),
             "buy_aggressor_volume": buy, "sell_aggressor_volume": sell, "unknown_side_volume": unk_vol,
             "bias": bias, "bias_confidence": confidence, "bias_method": method,
             "aggressor_bias": aggressor_bias, "heuristic_bias": heuristic_bias, "aggressor_known_share": share,
-            "bias_rule": "1.2x volume imbalance; aggressor = Databento B (buy) vs A (sell); heuristic adds "
-                         "unknown-side prints at/above VWAP to buy, below to sell",
+            "bias_rule": "1.2x volume imbalance; aggressor = provider side (Databento B buy, A sell; the SIP tape has "
+                         "none); heuristic adds unknown-side prints at/above VWAP to buy, below to sell",
+            **off_exchange,
             "vwap_heuristic_unknown_side": {"at_or_above_vwap": heur_above, "below_vwap": heur_below,
                                             "note": "derived heuristic, not aggressor data"},
             "first_trade": idx.min().isoformat(), "last_trade": idx.max().isoformat(), "recent_prints": recent}

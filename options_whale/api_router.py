@@ -17,7 +17,6 @@ from urllib.parse import urlparse
 from xml.dom import minidom
 from xml.sax.saxutils import escape as xml_escape
 
-import databento as db
 import numpy as np
 import pandas as pd
 import requests
@@ -35,6 +34,7 @@ from config import DATA_DIR as _DATA_DIR, DB_PATH as _V2_DB_PATH, PROJECT_ROOT a
 from core.chaos import CHAOS_VERSION
 from core.fans import KRONOS_VERDICT, current_score as _fan_current_score
 from core import forecast as _v2fc, history as _v2history, lake as _v2lake, metrics, positions as _v2pos, runlock
+from core import sources as src
 from quant_engine import QuantEngine
 
 
@@ -168,7 +168,7 @@ def _handle_unexpected_error(exc):
 
 def guarded(what, status=500, xml=False):
     """Route decorator: an unexpected exception is logged in full and answered with a short message.
-    `status` is 502 for routes whose work is a provider call (Yahoo, Databento), else 500."""
+    `status` is 502 for routes whose work is a provider call (Yahoo, Alpaca), else 500."""
     def decorate(fn):
         @functools.wraps(fn)
         def inner(*args, **kwargs):
@@ -431,29 +431,14 @@ def get_arbitrage_history():
             conn.close()
     return jsonify({"status": "success", "data": _json_safe(payload)})
 
-# The Databento client is created on first use: only /api/darkpool needs it, so the terminal starts without a key.
-db_client = None
-
-
-def databento_client():
-    global db_client
-    if db_client is None:
-        if not config.DATABENTO_API_KEY:
-            raise ApiError("DATABENTO_API_KEY is not set in .env, so the dark pool panels are unavailable", 503)
-        db_client = db.Historical(config.DATABENTO_API_KEY)
-    return db_client
-
-DARKPOOL_TRADE_LIMIT = 50000   # the request reads at most this many trades
-
-
 def build_darkpool_payload(ticker, trades):
-    """The /api/darkpool response data from a Databento trades frame, using the pipeline's `metrics.block_flow()`.
+    """The /api/darkpool response data from a trades frame, using the pipeline's `metrics.block_flow()`.
 
-    Databento side `B` is a buy aggressor and `A` a sell aggressor (`N` unknown). Bias comes from aggressor volume
+    A provider side `B` is a buy aggressor and `A` a sell aggressor (`N` unknown, every SIP print). Bias comes from aggressor volume
     when at least half of the block volume has a known side (`method` "aggressor"); otherwise the pipeline's
     VWAP heuristic classifies the unknown-side prints (`method` "vwap_heuristic"). Returns None when the window
     has trades but no block of at least `metrics.BLOCK_MIN_SIZE` shares."""
-    flow = metrics.block_flow(trades, limit=DARKPOOL_TRADE_LIMIT)
+    flow = metrics.block_flow(trades)
     if not flow.get("blocks"):
         return None
     buy, sell = flow["buy_aggressor_volume"], flow["sell_aggressor_volume"]
@@ -467,6 +452,7 @@ def build_darkpool_payload(ticker, trades):
         "total_notional_usd": float(flow["block_notional"]),
         "largest_single_block": int(flow["largest_block"]),
         "vwap_price": float(flow["block_vwap"]),
+        "off_exchange_share": flow.get("off_exchange_share"),
         "sentiment": {
             "bias": flow["bias"],
             "bull_volume": int(buy),
@@ -479,8 +465,42 @@ def build_darkpool_payload(ticker, trades):
             "price": float(p["price"]),
             "size": int(p["size"]),
             "side": side_label.get(p["aggressor"], "UNKNOWN"),
+            "off_exchange": p.get("exchange") == src.ALPACA_OFF_EXCHANGE if p.get("exchange") else None,
         } for p in flow["recent_prints"]],
     }
+
+
+_DARKPOOL_CACHE = {}       # (ticker, session date) -> (blocks, scanned): a past session never changes
+
+
+def _stored_session_blocks(ticker, start, end):
+    """The block prints a pipeline run stored for `ticker` in the session, or None when there are none."""
+    from core import collect
+    conn = _open_readonly()
+    if conn is None:
+        return None
+    try:
+        df = collect.stored_blocks(conn, ticker, start, end)
+    except sqlite3.OperationalError as exc:
+        if _uninitialised(exc):
+            return None
+        raise
+    finally:
+        conn.close()
+    return df if len(df) else None
+
+
+def _live_session_blocks(ticker, day, start, end):
+    key = (ticker, day)
+    if key not in _DARKPOOL_CACHE:
+        if not (config.ALPACA_API_KEY_ID and config.ALPACA_API_SECRET_KEY):
+            raise ApiError("ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are not set in .env, so the dark pool panels "
+                           "are unavailable", 503)
+        if len(_DARKPOOL_CACHE) > 64:
+            _DARKPOOL_CACHE.clear()
+        _DARKPOOL_CACHE[key] = src.alpaca_block_trades(config.ALPACA_API_KEY_ID, config.ALPACA_API_SECRET_KEY, ticker,
+                                                       start, end, metrics.BLOCK_MIN_SIZE)
+    return _DARKPOOL_CACHE[key]
 
 
 @app.route('/api/darkpool')
@@ -488,41 +508,14 @@ def build_darkpool_payload(ticker, trades):
 def get_dark_pool_profile():
     ticker = ticker_arg()
 
-    # --- THE T+1 HISTORICAL BARRIER FIX ---
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-
-    # Databento's Historical API batches the tape overnight.
-    # We must anchor our 'end' to Midnight UTC of YESTERDAY to guarantee the file exists.
-    yesterday = now - timedelta(days=1)
-    available_end = yesterday.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    # Find the most recently completed trading session
-    # weekday(): 0=Mon, 1=Tue, ..., 5=Sat, 6=Sun
-    if available_end.weekday() == 6: # Sunday Midnight UTC -> Shift to Saturday Midnight
-        end_time = available_end - timedelta(days=1)
-    elif available_end.weekday() == 0: # Monday Midnight UTC -> Shift to Saturday Midnight
-        end_time = available_end - timedelta(days=2)
-    else:
-        end_time = available_end
-
-    # Look back exactly 24 hours from our safe 'end_time' to capture the full session
-    start_time = end_time - timedelta(days=1)
-
-    # 1. THE QUERY: Fetch tick-level trades from the Consolidated Tape
-    data = databento_client().timeseries.get_range(
-        dataset='DBEQ.BASIC',
-        schema='trades',
-        symbols=[ticker],
-        start=start_time.isoformat(),
-        end=end_time.isoformat(),
-        limit=DARKPOOL_TRADE_LIMIT
-    )
-
-    # Convert the raw binary stream into a Pandas DataFrame
-    df = data.to_df()
-
-    if df.empty:
-        raise ApiError("No trades found in the target window.", 404)
+    # The latest complete session. Blocks a pipeline run already stored (SPY, SLV) are read from the lake; any
+    # other ticker pages the SIP tape once per session (Alpaca's free plan: history older than 15 minutes).
+    day, start_time, end_time = src.last_sessions()[0]
+    df = _stored_session_blocks(ticker, start_time, end_time)
+    if df is None:
+        df, scanned = _live_session_blocks(ticker, day, start_time, end_time)
+        if not scanned:
+            raise ApiError("No trades found in the latest session.", 404)
 
     # 2. THE FILTER, THE MATH AND THE SENTIMENT: the pipeline's block-flow definition
     payload = build_darkpool_payload(ticker, df)
@@ -1685,7 +1678,7 @@ def api_help():
       </parameters>
     </endpoint>
     <endpoint method="GET" path="/api/darkpool" format="json" source="live">
-      <description>Block trades (size 10,000 or more) in the last completed trading session from Databento: volume, notional, VWAP, bias and the 5 latest prints. Databento side B is a buy aggressor and A a sell aggressor, as in the pipeline (core/metrics.py block_flow). sentiment.method is aggressor, or vwap_heuristic when fewer than half of the block volume has a known side. Print sides are BUY, SELL or UNKNOWN. Needs a Databento key.</description>
+      <description>Block trades (size 10,000 or more) in the last completed trading session from the SIP tape (Alpaca, free plan): volume, notional, VWAP, off_exchange_share (block volume printed with SIP exchange code D, FINRA ADF/TRF), bias and the 5 latest prints with an off_exchange flag. The tape has no aggressor side, so print sides are UNKNOWN and sentiment.method is vwap_heuristic (core/metrics.py block_flow). SPY and SLV come from the blocks the pipeline stored for the session; other tickers are fetched once per session and need ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY (503 without them).</description>
       <parameters>
         <param name="ticker" type="string" default="SPY" />
       </parameters>

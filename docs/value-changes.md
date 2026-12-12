@@ -21,7 +21,7 @@ When you change how a stored value is computed:
 | `MMRI_VERSION` (`core/metrics.py`) | `mmri_v1` | MMRI (Gregory Mannarino): (DXY x 10Y yield) / 1.61, tiers 100/200/300 |
 | `GEX_VERSION` (`core/metrics.py`) | `gex_v2` | Dealer gamma exposure and walls |
 | `ZERO_GAMMA_VERSION` (`core/metrics.py`) | `zero_gamma_v1` | Zero-gamma level |
-| `FLOW_VERSION` (`core/metrics.py`) | `block_flow_v2` | Databento block flow and sides |
+| `FLOW_VERSION` (`core/metrics.py`) | `block_flow_v3` | Block flow: SIP trades (Alpaca) with the off-exchange share; Databento sides before v3 |
 | `MAX_PAIN_VERSION` (`core/metrics.py`) | `max_pain_v2` | Max pain and top contracts |
 | `DIVERGENCE_VERSION` (`core/metrics.py`) | `oi_divergence_v2` | OI divergence |
 | `EXECUTION_VERSION` (`core/metrics.py`) | `execution_v2` | Execution engine votes and ticket |
@@ -49,6 +49,23 @@ Each run also stores `code_version` (the short git commit, with `-dirty` if the 
 
 Newest first, then the changes that came with the v2 pipeline.
 
+- **Block flow from the SIP tape** (`block_flow_v3`, 2026-12-12): `flow.SPY`, `flow.SLV`, `flow.SPY_5d` and
+  `/api/darkpool` read Alpaca's free SIP trades (every US venue) instead of Databento `DBEQ.BASIC` (a few exchanges;
+  the account answered HTTP 402 from 2026-11-13, so those blocks were `missing` until this change). What changes
+  meaning: (1) the session is the previous complete NYSE session (a New York calendar day, extended hours
+  included); Databento's T+1 window was the UTC day before yesterday on most days. (2) Coverage is the whole tape,
+  so block volume, notional, VWAP and the largest block include off-exchange prints that DBEQ.BASIC never had;
+  values are not comparable with earlier rows. (3) The tape has no aggressor side: every print is `N`, buy and sell
+  aggressor volume are 0 and the bias is always the VWAP heuristic (it already was for SLV). (4) New keys
+  `off_exchange_volume` and `off_exchange_share` (block volume with SIP exchange code `D`, FINRA ADF/TRF),
+  `trades_scanned`, and `source` `alpaca:sip` (on `trade.block` observations too). (5) `flow.SPY_5d` is the latest
+  session's fetch plus the blocks earlier runs stored for the 4 sessions before it (`sessions_held`; `partial`
+  until five sessions are stored, or when the latest fetch failed), not one 7-day request. No request limit: every
+  trade of the session is read and only blocks are kept, so `limit_hit` no longer occurs. (6) A block is a regular
+  print: corrected or cancelled trades and average-price (W), derivatively priced (4), qualified contingent (7),
+  contingent (V), prior reference (P) and official open/close (M, Q) prints are left out. (7) `trades_captured` is
+  the trades read for the session (was the trades returned, up to the limit); `first_trade` and `last_trade` are
+  now the first and last block.
 - **Forced-flow projection on card R** (`regime_v2`, `flowproj_v1`, 2026-11-21): new key `regime.flow_projection`; no earlier value changes meaning. ESTIMATES from stored data (`core/flowproj.py`): extra forced flow for SPY moves of -10..+5% in 0.5% steps from spot (leveraged-ETF rebalance AUM x L(L-1) x move; the CTA position change of card 3's replicated model x $100B for a full position, range $50-150B; dealer hedging as minus the integral of a gamma linear in price through zero at the zero-gamma level, constant without one, because the snapshot stores net GEX at spot only; vol-control re-targeted with the move added, $400B, range $300-500B), each relative to an unchanged next close; vol-control exposure over the next 30 NYSE sessions under alternating daily moves of 0.8%, the last 5 sessions' root-mean-square move and 2%, with the re-leveraging date (the session after the path's lowest exposure when it buys +$5B or more from there); the CTA exposure held at a flat price; and the daily estimate rebuilt over the last 252 sessions (vol-control and CTA from the closes; leveraged ETFs and dealer gamma only on days a stored live run has their inputs). The regime's version moves to `regime_v2` because THE READ's facts now carry the projection's summary, the -2/-5/-10% totals and the re-leveraging dates. `forecast.vol_control_exposure()` is card 8's formula moved to module level (no value changes). The CHART tab's series `regime.forced_flow` reads the rebuilt daily total.
 - **Market Regime / Shock Reader added** (`regime_v1`, 2026-11-20): new snapshot key `regime`; no earlier value changes meaning. New values, all thresholds fixed in code
   (`core/regime.py`, printed next to each reading): the regime is the first matching rule of RECESSION-TYPE BEAR (credit stress and Sahm >= 0.5 or 12-month recession probability >= 30%),

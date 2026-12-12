@@ -64,7 +64,7 @@ day can be replayed exactly. → [Full case study, with run IDs](docs/case-study
 | **Market stress** | Chaos / Peace index (12 components, daily history back to 1930, stress episodes, an onset study, an election event study), VMRI | CBOE, ICE BofA (FRED), FINRA, policy uncertainty, Yahoo |
 | **Options positioning** | Dealer gamma (GEX) profile, zero-gamma level, call and put walls (3 nearest listed expirations; for SPY that is 0 to 2 DTE, so monthly open interest is not included), max pain, Breeden-Litzenberger implied distribution | Captured option chains |
 | **Volatility and trend** | HAR-RV forecast vs implied, time-series momentum with flip levels, mechanical flows (vol control, leveraged ETFs, CTAs) | Daily OHLC |
-| **Positioning and flow** | CFTC COT index, SLV trust ounces, dark-pool block prints with the feed's own sides | CFTC, iShares, Databento (optional) |
+| **Positioning and flow** | CFTC COT index, SLV trust ounces, dark-pool block prints (SIP trades, with the off-exchange share) | CFTC, iShares, Alpaca (optional) |
 | **Rates and funding** | NY Fed repo and reverse repo, SOFR, TGCR, BGCR, EFFR, Treasury buybacks and auctions, recession probit, NFCI, Sahm rule | NY Fed, Treasury, FRED |
 | **Energy** | Crack spreads, EIA stocks against the 5-year norm, refinery runs, Texas refinery outage filings | EIA, TCEQ, CFTC |
 | **Silver** | COMEX registered and eligible, paper:physical ratio, Shanghai–COMEX spread paired by date, Silver Eagle retail premium | CME, SGE, eBay |
@@ -115,7 +115,7 @@ known = df[df.fetched_at <= pd.Timestamp("2026-10-30 17:00", tz="UTC")]   # only
 
 ```mermaid
 flowchart LR
-  S["🌐 Sources<br/>Yahoo · FRED · EIA · CFTC · CBOE<br/>FINRA · NY Fed · CME · eBay · Databento"] -->|"SourceSession.fetch()<br/>bounded · logged · deduplicated"| C["⚙️ collect<br/>every raw response stored"]
+  S["🌐 Sources<br/>Yahoo · FRED · EIA · CFTC · CBOE<br/>FINRA · NY Fed · CME · eBay · Alpaca"] -->|"SourceSession.fetch()<br/>bounded · logged · deduplicated"| C["⚙️ collect<br/>every raw response stored"]
   C --> M["🧮 models<br/>core/metrics · forecast · chaos"]
   M --> N["🧊 snapshot<br/>one immutable JSON per run"]
   N --> R["📄 render<br/>report · charts · HTML"]
@@ -190,9 +190,9 @@ Everything is optional. Copy `.env.example` to `.env` (`setup.sh` does it) and f
 | `EBAY_APP_ID`, `EBAY_CERT_ID` | free | Silver Eagle premiums over silver futures, the dealer book and units sold between runs |
 | `NTFY_URL`, the email settings | free | The phone push, the rule alerts and the email report |
 | A local model server (Ollama, oMLX, LM Studio) | free | The console: ask the terminal in plain words |
-| `DATABENTO_API_KEY` | paid | Dark-pool block flow |
+| `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY` | free | Dark-pool block flow (SIP trades), and the deep CHART history (`bars --deep`) |
 
-The repository does not include a database or a sample run, and it should not: several sources (CME, Databento,
+The repository does not include a database or a sample run, and it should not: several sources (CME, Alpaca,
 eBay) have their own terms on passing their data on. If you fork it, keep `CME_Data/` and `.env` out of git the same way.
 
 ## Docker
@@ -216,8 +216,8 @@ browser, so the optional CME download is skipped. A prebuilt image is `ghcr.io/v
 - **Macro Direction**: the VMRI macro risk index and War Room scenarios; COMEX registered, eligible and total silver
   with the paper:physical ratio against its own recorded range; the Silver Eagle premium over futures with its
   z-score, what moved it, a dealer book and units sold; the Shanghai–COMEX spread, each fix paired with the
-  COMEX and USD/CNY close of the same date; dealer gamma (GEX), block flow with the feed's trade sides kept
-  apart from guessed ones, catalyst calendar, news sentiment, Fed liquidity and the Engine Positions card.
+  COMEX and USD/CNY close of the same date; dealer gamma (GEX), block flow (SIP prints carry no trade side, so the bias is a
+  VWAP heuristic), catalyst calendar, news sentiment, Fed liquidity and the Engine Positions card.
 - **Time Arbitrage**: option analytics for a ticker: dealer positioning, IV vs realised volatility, term structure, a
   probability matrix and an option chain explorer with a Black-Scholes calculator.
 - **Forecast Lab**: model cards for SPY or SLV: market-implied range, volatility forecast, trend/CTA,

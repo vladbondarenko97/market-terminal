@@ -7,7 +7,7 @@ get the data into your own notebooks. For a worked example, read the
 ## In one paragraph
 
 Three times each NYSE trading day, a pipeline pulls from about a dozen sources (Yahoo, FRED, EIA, CFTC, CME, CBOE,
-FINRA, NY Fed, Treasury, SEC, iShares, eBay and optionally Databento). It stores every raw response, compressed and
+FINRA, NY Fed, Treasury, SEC, iShares, eBay and optionally Alpaca). It stores every raw response, compressed and
 content-addressed by SHA-256. It writes typed observations, runs the models and commits one immutable JSON snapshot
 per run to SQLite. Observations and snapshots are never overwritten, and nothing is filled in. A value that could not be computed is stored as
 `missing` with a reason.
@@ -150,5 +150,5 @@ hit rate uses in-sample residuals from one fit on the full 156-week window, so i
 
 ## Data terms
 
-The repository ships code only, with no data. CME, Databento and eBay have their own terms on redistribution, so each
+The repository ships code only, with no data. CME, Alpaca and eBay have their own terms on redistribution, so each
 installation collects its own data with its own keys.

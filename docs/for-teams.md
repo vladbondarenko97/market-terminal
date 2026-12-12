@@ -43,7 +43,7 @@ recorded and graded, never sent anywhere.
 ## Data licensing
 
 The repository contains code only. Each deployment collects its own data with its own credentials. CME (account
-login), Databento (paid key) and eBay (developer keys) have their own terms on storing and redistributing their data,
+login), Alpaca (free keys) and eBay (developer keys) have their own terms on storing and redistributing their data,
 and those terms apply to your installation. Most other sources are free public data (FRED, EIA, CFTC, NY Fed,
 Treasury, SEC, FINRA, CBOE daily statistics), but check each provider's terms for your use.
 

@@ -43,7 +43,7 @@ change is logged in [value-changes](value-changes.md).
 | Dealer gamma (GEX) profile and walls | `gex_v2` | Net GEX by strike over the 3 nearest listed expirations (`GEX_PARAMS["expirations"] = 3`) from the captured chains; for SPY those are 0 to 2 DTE daily expiries, so monthly open interest is not included. One parameter set for every ticker. |
 | Zero-gamma level | `zero_gamma_v1` | The spot price at which aggregate net GEX changes sign, with IV held fixed |
 | Max pain | `max_pain_v2` | Contracts with unknown open interest are excluded and the coverage is recorded |
-| Block flow | `block_flow_v2` | Databento prints above a size threshold. The feed's own trade sides (A = sell aggressor, B = buy aggressor) are kept apart from inferred ones in the stored block, but the execution engine still weighs an inferred side at full weight. |
+| Block flow | `block_flow_v3` | SIP trades (Alpaca) of the previous complete session at or above 10,000 shares; the off-exchange share is the block volume with SIP exchange code D (FINRA ADF/TRF). The tape has no aggressor side, so the bias is the price-against-VWAP heuristic, labelled as such; the execution engine still weighs it at full weight. Databento sides (A = sell, B = buy) before v3. |
 | OI divergence | `oi_divergence_v2` | Institutional against retail open-interest trends |
 | Execution engine | `execution_v2` | A legacy confluence scorer (VIX regime, breadth, flow, gamma, max pain) that outputs a ticket or CASH. A vote whose inputs are missing is recorded as missing, not as zero. It does **not** pass through either evidence gate, and Signal Watch's engine row never says Buy ("No trade on this alone; use as confirmation"). Its tickets are marked at +1d, +1w and +2w (`core/positions.py`, `horizons_v2`). |
 
