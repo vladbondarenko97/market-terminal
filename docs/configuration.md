@@ -16,7 +16,7 @@ operators setting up a Mac and for contributors adding a setting. For commands s
   `missing`. For the two numbers (`SMTP_PORT`, `OPTIONS_WHALE_PORT`) it means the default. A value that is not a
   whole number between 1 and 65535 stops every script that imports `config` with `ConfigError: SMTP_PORT must be a
   whole number ...`, so a typo is reported and not guessed.
-- A legacy alias (`DB_API_KEY` for `DATABENTO_API_KEY`) is used whenever its primary is unset **or blank**, in
+- A legacy alias (`DB_API_KEY` for `DATABENTO_API_KEY`, read only by AlphaFlow) is used whenever its primary is unset **or blank**, in
   every script.
 - Flags that are compared with `1` (`SCHEDULED_RUNS`, `REPORT_UPLOAD`, `ALPHAFLOW_DEBUG`) need exactly `1`.
 - `setup.sh` creates `.env` from [`.env.example`](../.env.example) and sets its mode to 600. `.env` is never
@@ -78,7 +78,7 @@ means `main_pipeline.py`; "terminal" means `options_whale/api_router.py`.
 
 | Variable | Default / alias | Read by | When empty |
 |---|---|---|---|
-| `DATABENTO_API_KEY` | `""`. Legacy alias: `DB_API_KEY` (used when this is unset or blank) | `config.DATABENTO_API_KEY` for the pipeline (`core/collect.py`, `core/sources.py databento_trades()`); `config.DATABENTO_API_KEY` in `options_whale/api_router.py` `databento_client()` (first dark pool request); `setup.sh`; `alphaflow/engine.py` | Pipeline: the SPY and SLV block-trade flow sections report `missing`; the run continues. Terminal: the server starts, and `/api/darkpool` answers 503 naming the missing key. `setup.sh` warns. |
+| `DATABENTO_API_KEY` | `""`. Legacy alias: `DB_API_KEY` (used when this is unset or blank) | `alphaflow/engine.py` through `config.DATABENTO_API_KEY`. The pipeline, the terminal and `setup.sh` do not read it. | See the AlphaFlow table below. |
 | `FRED_API_KEY` | `""` | `core/collect.py` (macro series, Forecast Lab inputs, CPI dates) | Every FRED series reports `missing`. This includes the high-yield spread, so **VMRI shows `INCOMPLETE DATA`** (its credit input comes from FRED). Forecast Lab cards 5 and 6 lose their FRED inputs, and card 7 loses the CPI dates. |
 | `EIA_API_KEY` | `""` | `core/sources.py eia_weekly()` | The public EIA `.xls` history file is used instead. Nothing is lost. |
 | `KRONOS_ENABLED` | `1` | `core/fans.py` | `0` skips the Kronos model; the scenario fans keep their baseline paths. Kronos also needs torch (`requirements-kronos.txt`) and the weights in `<data folder>/models/kronos/` (`scripts/fetch_kronos.py`); without them the Kronos part of `fans` is `missing` with the reason. |
@@ -89,7 +89,7 @@ means `main_pipeline.py`; "terminal" means `options_whale/api_router.py`.
 | `EBAY_APP_ID`, `EBAY_CERT_ID` | `""` | `core/collect.py collect_ebay()`; `ebay.py` (run by the terminal's `/api/silver_eagle_prices`) | Silver Eagle listings report `missing`. Both are needed. `ebay.py` exits with "Cannot proceed without a valid eBay API token". |
 | `HF_TOKEN`, `HF_REPO` | `""` | `scripts/backup_chart_hf.py`; `HF_TOKEN` also `scripts/backup_lake_hf.py` (it needs write access to `HF_LAKE_REPO` too) | Daily (bars/ day files) and weekly (`--weekly`, gzipped chart.db) upload of the chart store to a private Hugging Face dataset. Unset: the script says so and exits 0. `HF_TOKEN` is a secret. |
 | `HF_LAKE_REPO` | `""` | `scripts/backup_lake_hf.py`, started by `main_pipeline.run()` after every live run | A private Hugging Face dataset for copies of `portfolio.db`, created by you and used for nothing else (the script deletes old `db/<time>.db` copies there; needs `HF_TOKEN` too), kept on a timeline (see [Operations](operations.md#backups-and-rollback)). Unset: no lake backup. Set it only on the machine that runs the pipeline. |
-| `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY` | `""` | `core/sources.py alpaca_bars()`, run by `main_pipeline.py bars --deep` | Market-data keys only (never used to trade). Unset: `--deep` reports `not_configured` for Alpaca and nothing is fetched. Both are secrets (Bitwarden/Keychain names). |
+| `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY` | `""` | `core/sources.py alpaca_bars()`, run by `main_pipeline.py bars --deep`; `core/sources.py alpaca_trades()` for the pipeline's block flow (`core/collect.py`); `alpaca_block_trades()` for `/api/darkpool` in `options_whale/api_router.py` | Market-data keys only (never used to trade). Free plan: SIP history is allowed when the request ends 15 or more minutes ago, 200 requests a minute (the fetcher waits 15 s and retries on HTTP 429, up to 5 times). Unset: `--deep` reports `not_configured` for Alpaca and nothing is fetched; the SPY and SLV block-flow sections report `missing` with `not_configured` and the run continues; `/api/darkpool` answers 503 naming the keys; `setup.sh` warns. Both are secrets (Bitwarden/Keychain names). |
 | `CHART_STORE` | `<data folder>/chart` | `config.CHART_STORE`; `core/bars.py`, the `/api/chart/*` routes | Folder for the CHART tab's own `chart.db` and `bars/` day files (see [data.md](data.md)). Not a key. |
 | `CHART_REMOTE` | `""` | `options_whale/api_router.py` | Not a key. A terminal's base URL (`http://host:port`): every `/api/chart/*` request is forwarded to it (20 s timeout) and its answer returned, so this machine stores no chart data. Blank: the routes read the local `CHART_STORE`. |
 | `MARKET_SERVER` | `""` | `config.py`; `/api/version` | Name shown in the footer as "Served by". Blank: `Oracle` when `/.dockerenv` exists, else `Mac mini`. |
@@ -97,10 +97,9 @@ means `main_pipeline.py`; "terminal" means `options_whale/api_router.py`.
 | `MARKET_PEER` | `""` | `config.py`; `/api/version` | Base URL of the other copy's terminal; the footer compares commits with it (a background fetch every 60 s, 3 s timeout). Blank: `CHART_REMOTE` is used, and without either there is no comparison. |
 | `GIT_SHA`, `GIT_SUBJECT`, `GIT_COMMITTED` | `""` | `config.py`; `/api/version` | The commit a Docker image was built from (build args set by `.github/workflows/image.yml`); used only when there is no `.git`. Unix seconds for `GIT_COMMITTED`. |
 
-**Databento key.** Fill `DATABENTO_API_KEY`. `DB_API_KEY` is the name an older version used; it still works. Every
-reader (the pipeline, the terminal, AlphaFlow, `setup.sh`) goes through `config.DATABENTO_API_KEY`, which takes the
-alias whenever `DATABENTO_API_KEY` is unset or blank, so a `.env` copied from the template with
-`DATABENTO_API_KEY=` blank and only `DB_API_KEY` filled works everywhere. The terminal creates its Databento client on the first `/api/darkpool` request.
+**Databento key.** `DATABENTO_API_KEY` (alias `DB_API_KEY`) is read only by AlphaFlow, through
+`config.DATABENTO_API_KEY`, which takes the alias whenever `DATABENTO_API_KEY` is unset or blank. The pipeline's and the terminal's
+block flow uses the Alpaca keys instead.
 
 `ALPHA_VANTAGE_KEY` was removed: nothing read it. A leftover line in `.env` is ignored.
 
@@ -232,8 +231,9 @@ These are constants in code, not settings. Change them in code.
 | Provider | Limit |
 |---|---|
 | `eia` | 5 |
+| `alpaca` | 3 |
 | `tceq`, `cftc`, `yahoo`, `fred` | 2 each |
-| `forexfactory`, `databento`, `goldapi`, `akshare`, `ebay`, `cme` | 1 each |
+| `forexfactory`, `goldapi`, `akshare`, `ebay`, `cme` | 1 each |
 | any provider not listed (`ishares`, `federalreserve`) | 1 each (one semaphore per provider, created on first use) |
 
 Other bounds: `core/api_client.py` (used only by `ebay.py`) uses a 15 s timeout and 3 retries with backoff on
@@ -257,7 +257,7 @@ empty. Every run tries the import again.
   add the variable to `.env.example` with a comment, and add a row to the table above. Other code imports the
   constant (`config.NAME`); tests patch it on the module that uses it.
 - Importing `config` must stay free of side effects: no folders, no network, no credential checks. Code that needs a key
-  checks the constant when it needs it and reports it missing (the terminal's `databento_client()`).
+  checks the constant when it needs it and reports it missing (the dark pool route's `ALPACA_API_KEY_ID` check).
 - Never hardcode a data path or a key. Use `config.DATA_DIR`, `config.DB_PATH` and `config.daily_dir()`.
 - A missing optional key must give `status: "missing"` with a reason, never a made-up value.
 

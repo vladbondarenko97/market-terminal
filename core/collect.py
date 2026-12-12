@@ -49,7 +49,9 @@ def _volume_files_held(conn, have_trade):
       can shift CME's real date, which the next two sources catch after one download);
     - the names of workbooks the lake captured (payload request or origin path);
     - the names of files an earlier run downloaded successfully (the fetch log), even when the workbook was a
-      duplicate of content already stored under another name."""
+      duplicate of content already stored under another name;
+    - the names of files rejected in two or more earlier runs (an archived workbook the parser cannot read, such as
+      the 2022 layout without "Total Volume"): the same bytes again, at about a minute each. One rejection is retried."""
     held = {_next_weekday(t) for t in have_trade}
     for request_json, origin_path, source_date in conn.execute(
             "SELECT request_json, origin_path, source_date FROM v2_payloads "
@@ -61,8 +63,10 @@ def _volume_files_held(conn, have_trade):
         m = re.search(r"daily_volume_(\d{8})\.xlsx", origin_path or "")
         if m and m.group(1) != (source_date or "")[:10].replace("-", ""):
             held.add(m.group(1))
-    for (request_json,) in conn.execute("SELECT request_json FROM v2_fetch_log WHERE source = 'cme_volume' "
-                                        "AND outcome = 'ok'"):
+    for (request_json,) in conn.execute(
+            "SELECT request_json FROM v2_fetch_log WHERE source = 'cme_volume' AND outcome = 'ok' UNION "
+            "SELECT request_json FROM v2_fetch_log WHERE source = 'cme_volume' AND outcome = 'rejected' "
+            "GROUP BY request_json HAVING COUNT(DISTINCT run_id) >= 2"):
         m = re.search(r"daily_volume_(\d{8})\.xlsx", request_json or "")
         if m:
             held.add(m.group(1))
@@ -280,19 +284,43 @@ def collect_options(session, symbol, spot, today):
             "source": "yahoo", "_chains": chains}
 
 
-def collect_flow(session, symbol, end, days, limit):
-    start = end - timedelta(days=days)
+FLOW_SOURCE = "alpaca:sip"     # block prints: Alpaca's free SIP trades (Databento DBEQ.BASIC until 2026-11-13)
+
+
+def collect_flow(session, symbol, sess):
+    """Block flow of one complete session `sess` = (date, start, end) from every SIP trade of `symbol`."""
+    d, start, end = sess
+    meta = {"symbol": symbol, "source": FLOW_SOURCE, "session": d.isoformat(),
+            "window": [start.isoformat(), end.isoformat()]}
     try:
-        df, pid = src.databento_trades(session, config.DATABENTO_API_KEY, symbol, start, end, limit)
+        df, scanned, pid = src.alpaca_trades(session, config.ALPACA_API_KEY_ID, config.ALPACA_API_SECRET_KEY, symbol,
+                                             start, end, metrics.BLOCK_MIN_SIZE)
     except SourceUnavailable as e:
-        r = metrics.block_flow(None)
-        r.update({"reason": str(e), "symbol": symbol, "dataset": "DBEQ.BASIC", "session": start.date().isoformat(),
-                  "window": [start.isoformat(), end.isoformat()]})
-        return r, None
-    r = metrics.block_flow(df, limit=limit)
-    r.update({"symbol": symbol, "dataset": "DBEQ.BASIC", "payload_id": pid, "source": "databento",
-              "session": start.date().isoformat() if days == 1 else f"{start.date()}..{end.date()}",
-              "window": [start.isoformat(), end.isoformat()]})
+        return {**metrics.block_flow(None), **meta, "reason": str(e)}, None
+    return {**metrics.block_flow(df), **meta, "payload_id": pid, "trades_scanned": scanned}, df
+
+
+def flow_sessions(conn, symbol, latest, sessions):
+    """Block flow over `sessions` (newest first): the latest session's fetched blocks (`latest`) plus the blocks
+    earlier runs stored for the older sessions (`trade.block` observations from the same feed). Older sessions with
+    no stored block are named in the reason and make the status partial."""
+    first, last = sessions[-1], sessions[0]
+    meta = {"symbol": symbol, "source": FLOW_SOURCE, "session": f"{first[0]}..{last[0]}",
+            "window": [first[1].isoformat(), last[2].isoformat()]}
+    if latest is None:
+        return {**metrics.block_flow(None), **meta, "reason": f"latest session {last[0]} missing"}, None
+    rows = conn.execute("SELECT observed_at, value_json FROM v2_observations WHERE metric_id = 'trade.block' "
+                        "AND entity = ? AND source = ? AND observed_at >= ? AND observed_at < ?",
+                        (symbol, FLOW_SOURCE, first[1].isoformat(), last[1].isoformat())).fetchall()
+    old = pd.DataFrame([json.loads(v) for _, v in rows], columns=latest.columns,
+                       index=pd.to_datetime([t for t, _ in rows], utc=True, format="ISO8601"))
+    df = pd.concat([old, latest]).sort_index() if len(old) else latest
+    held = set(old.index.tz_convert(NEW_YORK).date) | {last[0]}
+    gaps = [d.isoformat() for d, _, _ in sessions if d not in held]
+    r = {**metrics.block_flow(df), **meta, "sessions_held": len(sessions) - len(gaps)}
+    if gaps and r.get("status") != "missing":
+        r["status"] = "partial"
+        r["reason"] = "; ".join(x for x in (r.get("reason"), f"no stored blocks for {', '.join(gaps)}") if x)
     return r, df
 
 
@@ -723,7 +751,7 @@ def build_context(conn, session, run, *, use_browser=True, skip_cme_download=Fal
         finally:
             stage_times[name] = round(time.monotonic() - t0, 2)
 
-    db_end = src.databento_window(now)
+    sessions = src.last_sessions(now, 5)
     with ThreadPoolExecutor(max_workers=config.MAX_PROVIDER_CONCURRENCY) as pool:
         f_cme = pool.submit(timed, "cme", lambda: acquire_cme(conn, session, run["run_id"], data_dir,
                                                               offline=offline or skip_cme_download,
@@ -733,9 +761,8 @@ def build_context(conn, session, run, *, use_browser=True, skip_cme_download=Fal
         f_quotes = pool.submit(timed, "quotes", lambda: collect_quotes(session, today))
         f_misc = pool.submit(timed, "macro_calendar", lambda: (collect_macro(session), collect_calendar(session, now)))
         f_flow = pool.submit(timed, "block_flow", lambda: {
-            "SPY": collect_flow(session, "SPY", db_end, 1, 50000),
-            "SLV": collect_flow(session, "SLV", db_end, 1, 50000),
-            "SPY_5d": collect_flow(session, "SPY", db_end, 7, 100000)})
+            "SPY": collect_flow(session, "SPY", sessions[0]),
+            "SLV": collect_flow(session, "SLV", sessions[0])})
         f_news = pool.submit(timed, "news", lambda: collect_news(conn, session, run, now))
         prices = f_quotes.result()
         macro, calendar = f_misc.result()
@@ -748,6 +775,7 @@ def build_context(conn, session, run, *, use_browser=True, skip_cme_download=Fal
                                    "source": "yahoo", "observed_at": prices["silver_futures"].get("observed_at")}),
             _spot(session)))
         flows = f_flow.result()
+        flows["SPY_5d"] = flow_sessions(conn, "SPY", flows["SPY"][1], sessions)
         news = f_news.result()
         cme_acq = f_cme.result()   # last: a CME login wait must not hold up quotes, options and flow
         options = f_opts.result()
@@ -1509,7 +1537,7 @@ def context_observations(ctx, frames=None):
         blocks = df[df["size"] >= metrics.BLOCK_MIN_SIZE]
         pid = (ctx["flow"].get(sym) or {}).get("payload_id")
         for ts, row in blocks.iterrows():
-            recs.append(lake.obs("trade.block", pd.Timestamp(ts).isoformat(), entity=sym, source="databento:DBEQ.BASIC",
+            recs.append(lake.obs("trade.block", pd.Timestamp(ts).isoformat(), entity=sym, source=FLOW_SOURCE,
                                  value={k: (v.item() if hasattr(v, "item") else v) for k, v in row.items()},
                                  dims={"side_raw": str(row.get("side")), "aggressor": metrics.normalize_side(row.get("side"))},
                                  payload_id=pid))

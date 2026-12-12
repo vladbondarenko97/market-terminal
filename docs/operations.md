@@ -88,8 +88,8 @@ performs the uninstall.
    data folder through `config.py` and creates it (error if it cannot, for example a `PORTFOLIO_DATA_DIR` copied
    from another Mac). Reads `OPTIONS_WHALE_PORT` from `.env` (blank or missing means 8080). Warns when the data folder has no `portfolio.db`.
 4. **Server login service.** Writes the plist, then starts the service and waits up to 45 seconds for HTTP 200 on
-   `http://127.0.0.1:<port>/`. With `DATABENTO_API_KEY` (or `DB_API_KEY`) empty it warns that the dark pool panels
-   stay empty; the server still starts.
+   `http://127.0.0.1:<port>/`. With `ALPACA_API_KEY_ID` or `ALPACA_API_SECRET_KEY` empty it warns "ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are empty in .env: the server starts,
+   but the dark pool panels and block flow stay empty."
 5. **Pipeline schedule** (only with `--schedule`). Asks `core/market_calendar.py` for the local fire times (see
    [Scheduling](#scheduling)), writes the schedule plist with one entry per distinct weekday, hour and minute, sets
    `SCHEDULED_RUNS=1` in `.env`, loads the job, and prints `ok: N launch times, local clock times HH:MM HH:MM ...`
@@ -117,7 +117,7 @@ performs the uninstall.
 
 Progress lines start with `==>`; `ok:` lines confirm a step; warnings (`!!`) and fatal errors (`xx`) go to stderr.
 It ends with a summary: the server line (`running at http://localhost:<port>` or `installed but NOT responding`), a
-`Keys:` line when `DATABENTO_API_KEY` is empty, the menu bar line, a schedule line, and the server log path. If a schedule plist exists but
+`Keys:` line ("ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are empty: fill in `<ROOT>/.env` for the dark pool panels and block flow.") when either Alpaca key is empty, the menu bar line, a schedule line, and the server log path. If a schedule plist exists but
 `--schedule` was not given, the summary reminds you to run `--remove-schedule` unless this Mac is the scheduler.
 
 **Exit status.** 0 only when the server answers at the end. Otherwise 1, including a pass where the schedule

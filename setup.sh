@@ -144,8 +144,8 @@ echo "data: $DATA_DIR"
 echo "port: $PORT"
 [ -f "$DATA_DIR/portfolio.db" ] || warn "No portfolio.db in $DATA_DIR yet. Run the pipeline to create it (or copy CME_Data from another Mac)."
 
-HAVE_KEY="$(cd "$ROOT" && "$VPY" -c 'from config import DATABENTO_API_KEY as k; print(1 if k else 0)')"
-[ "$HAVE_KEY" = 1 ] || warn "DATABENTO_API_KEY is empty in .env: the server starts, but the dark pool panels stay empty."
+HAVE_KEY="$(cd "$ROOT" && "$VPY" -c 'import config as c; print(1 if c.ALPACA_API_KEY_ID and c.ALPACA_API_SECRET_KEY else 0)')"
+[ "$HAVE_KEY" = 1 ] || warn "ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are empty in .env: the server starts, but the dark pool panels and block flow stay empty."
 
 # --- 4. Server as a login service -----------------------------------------------------------
 step "Login service ($LABEL)"
@@ -358,7 +358,7 @@ if [ "$SERVER_UP" = 1 ]; then
 else
     echo "Server:   installed but NOT responding. Check $LOG"
 fi
-[ "$HAVE_KEY" = 1 ] || echo "Keys:     DATABENTO_API_KEY is empty: fill in $ROOT/.env for the dark pool panels and block flow."
+[ "$HAVE_KEY" = 1 ] || echo "Keys:     ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are empty: fill in $ROOT/.env for the dark pool panels and block flow."
 [ "$MENUBAR" = 1 ] && echo "Menu bar: whale icon, top right (status, start, stop, restart)"
 if [ "$SCHEDULE" = 1 ]; then
     echo "Schedule: this Mac runs the pipeline at the open and before the close (log: $SCHED_LOG)"

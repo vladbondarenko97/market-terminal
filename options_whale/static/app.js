@@ -1787,10 +1787,16 @@ async function loadDarkPoolProfile(auto = false) {
         
         if (data.recent_prints && data.recent_prints.length > 0) {
             data.recent_prints.forEach(print => {
-                // The side is BUY, SELL or UNKNOWN, exactly as the server sends it
+                // The side is BUY, SELL or UNKNOWN, exactly as the server sends it. The SIP tape has no side, so an
+                // UNKNOWN print shows its venue instead: DARK (off-exchange, SIP code D) or LIT (an exchange).
                 let sideColor = "text-zinc-500";
                 if (print.side === "BUY") sideColor = "text-green-400 font-bold";
                 if (print.side === "SELL") sideColor = "text-red-400 font-bold";
+                let sideText = print.side;
+                if (print.side === "UNKNOWN" && typeof print.off_exchange === 'boolean') {
+                    sideText = print.off_exchange ? "DARK" : "LIT";
+                    if (print.off_exchange) sideColor = "text-amber-400 font-bold";
+                }
                 
                 // Highlight massive prints in purple
                 let sizeClass = isNum(print.size) && isNum(data.largest_single_block) && print.size >= data.largest_single_block * 0.8 
@@ -1803,7 +1809,7 @@ async function loadDarkPoolProfile(auto = false) {
                     <div class="text-zinc-400">${esc(print.time)}</div>
                     <div class="text-right ${sizeClass}">${isNum(print.size) ? Number(print.size).toLocaleString() : DASH}</div>
                     <div class="text-right text-blue-300">${fmt(print.price, 4, '$')}</div>
-                    <div class="text-right pr-2 ${sideColor}">${esc(print.side || DASH)}</div>
+                    <div class="text-right pr-2 ${sideColor}">${esc(sideText || DASH)}</div>
                 `;
                 tapeContainer.appendChild(row);
             });

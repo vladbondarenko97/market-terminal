@@ -30,7 +30,7 @@ import config  # noqa: E402
 from core import lake, metrics, positions, runlock  # noqa: E402
 
 sys.path.insert(0, str(support.ROOT / "options_whale"))
-# The server starts without a Databento key (the client is created on the first /api/darkpool request).
+# The server starts without an Alpaca key (/api/darkpool answers 503 until one is set).
 import api_router  # noqa: E402
 import quant_engine  # noqa: E402
 
@@ -691,40 +691,47 @@ class DarkPool(ApiCase):
     def test_no_block_sized_prints_gives_none(self):
         self.assertIsNone(api_router.build_darkpool_payload("SPY", trades_frame([(100.0, 500, "B")])))
 
-    def mock_databento(self, frame):
-        client = mock.Mock()
-        client.timeseries.get_range.return_value.to_df.return_value = frame
-        mock.patch.object(api_router, "db_client", client).start()
-        return client
+    def mock_alpaca(self, frame):
+        mock.patch.object(config, "ALPACA_API_KEY_ID", "k").start()
+        mock.patch.object(config, "ALPACA_API_SECRET_KEY", "s").start()
+        return mock.patch.object(api_router.src, "alpaca_block_trades", return_value=(frame, len(frame))).start()
 
     def test_route_success_and_empty_window(self):
-        client = self.mock_databento(trades_frame([(100.0, 20000, "B"), (101.0, 12000, "A")]))
+        fetch = self.mock_alpaca(trades_frame([(100.0, 20000, "B"), (101.0, 12000, "A")]))
         data = self.get_json("/api/darkpool?ticker=SLV")["data"]
         self.assertEqual(data["ticker"], "SLV")
         self.assertEqual(data["sentiment"]["bias"], "BULLISH")
-        self.assertEqual(client.timeseries.get_range.call_args.kwargs["symbols"], ["SLV"])
+        self.assertEqual(fetch.call_args.args[2], "SLV")
 
-        self.mock_databento(trades_frame([(100.0, 500, "B")]))
+        self.mock_alpaca(trades_frame([(100.0, 500, "B")]))
         body = self.get_json("/api/darkpool")
         self.assertEqual((body["status"], body["data"]), ("success", None))
 
-        self.mock_databento(trades_frame([]))
+        self.mock_alpaca(trades_frame([]))
         r = self.client.get("/api/darkpool")
         self.assertEqual(r.status_code, 404)
         self.assertEqual(r.get_json()["status"], "error")
 
+    def test_sip_prints_carry_the_off_exchange_flag(self):
+        frame = trades_frame([(100.0, 20000, "N"), (101.0, 30000, "N")])
+        frame["exchange"] = ["D", "P"]
+        self.mock_alpaca(frame)
+        data = self.get_json("/api/darkpool")["data"]
+        self.assertAlmostEqual(data["off_exchange_share"], 0.4)
+        self.assertEqual([p["off_exchange"] for p in data["recent_prints"]], [False, True])
+        self.assertEqual(data["sentiment"]["method"], "vwap_heuristic")
+
     def test_without_a_key_the_server_runs_and_darkpool_answers_503(self):
-        mock.patch.object(api_router, "db_client", None).start()
-        mock.patch.object(config, "DATABENTO_API_KEY", "").start()
+        mock.patch.object(config, "ALPACA_API_KEY_ID", "").start()
         r = self.client.get("/api/darkpool")
         self.assertEqual(r.status_code, 503)
-        self.assertIn("DATABENTO_API_KEY", r.get_json()["message"])
+        self.assertIn("ALPACA_API_KEY_ID", r.get_json()["message"])
         self.assertEqual(self.client.get("/help").status_code, 200)
 
-    def test_a_databento_failure_is_a_502_without_the_provider_text(self):
-        client = mock.Mock()
-        client.timeseries.get_range.side_effect = RuntimeError("401 key=SECRET-KEY")
-        mock.patch.object(api_router, "db_client", client).start()
+    def test_a_provider_failure_is_a_502_without_the_provider_text(self):
+        mock.patch.object(config, "ALPACA_API_KEY_ID", "k").start()
+        mock.patch.object(config, "ALPACA_API_SECRET_KEY", "s").start()
+        mock.patch.object(api_router.src, "alpaca_block_trades", side_effect=RuntimeError("401 key=SECRET-KEY")).start()
         r = self.client.get("/api/darkpool")
         self.assertEqual(r.status_code, 502)
         self.assertNotIn("SECRET", r.get_data(as_text=True))
