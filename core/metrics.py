@@ -256,12 +256,13 @@ def normalize_side(raw):
     return DATABENTO_SIDE.get(s, "unknown")
 
 
-def block_flow(trades, *, min_size=BLOCK_MIN_SIZE, limit=None):
+def block_flow(trades, *, min_size=BLOCK_MIN_SIZE, limit=None, scanned=None):
     """Summarize large prints from a trades frame (UTC index; price, size, side; optional SIP `exchange`).
 
     Aggressor volumes use provider semantics only (Databento A/B; the SIP tape has none, side "N"). A separately
     named VWAP heuristic classifies unknown-side volume and is never mixed into the aggressor totals. With an
-    `exchange` column, prints coded "D" (FINRA ADF/TRF) are the off-exchange (dark pool) share."""
+    `exchange` column, prints coded "D" (FINRA ADF/TRF) are the off-exchange (dark pool) share. `scanned` is the
+    number of trades read when `trades` holds only the blocks (the SIP fetch keeps nothing else)."""
     sip = trades is not None and "exchange" in trades.columns
     base = {"version": FLOW_VERSION, "min_block_size": min_size,
             "venue_evidence": ("SIP exchange code D (FINRA ADF/TRF) = off-exchange print" if sip else
@@ -270,8 +271,9 @@ def block_flow(trades, *, min_size=BLOCK_MIN_SIZE, limit=None):
     if trades is None:
         return {**base, "status": "missing", "reason": "trade request failed"}
     n = len(trades)
-    base.update({"trades_captured": n, "limit": limit, "limit_hit": bool(limit and n >= limit)})
-    if n == 0:
+    base.update({"trades_captured": n if scanned is None else scanned, "limit": limit,
+                 "limit_hit": bool(limit and n >= limit)})
+    if n == 0 and not scanned:
         return {**base, "status": "fresh", "reason": "request succeeded; no trades in window",
                 "blocks": 0, "block_volume": 0}
     blocks = trades[trades["size"] >= min_size].copy()

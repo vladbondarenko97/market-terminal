@@ -35,6 +35,11 @@ class Sessions(unittest.TestCase):
         _, start, end = got[0]
         self.assertEqual((start.isoformat(), end.isoformat()), ("2026-11-27T05:00:00+00:00", "2026-11-28T05:00:00+00:00"))
 
+    def test_a_session_younger_than_15_minutes_is_skipped(self):
+        # 00:05 ET on Friday 2026-12-11: Thursday ended 5 minutes ago, so the latest usable session is Wednesday
+        self.assertEqual(src.last_sessions(datetime(2026, 12, 11, 5, 5, tzinfo=timezone.utc))[0][0], date(2026, 12, 9))
+        self.assertEqual(src.last_sessions(datetime(2026, 12, 11, 5, 16, tzinfo=timezone.utc))[0][0], date(2026, 12, 10))
+
     def test_a_session_is_never_today(self):
         # Friday 2026-12-11 after the close: still Thursday's session (today's may be inside Alpaca's 15 minutes)
         self.assertEqual(src.last_sessions(datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc))[0][0], date(2026, 12, 10))
@@ -56,6 +61,21 @@ class AlpacaTrades(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["params"]["feed"], "sip")
         self.assertEqual(str(df.index.tz), "UTC")
 
+    def test_corrected_and_non_regular_prints_are_not_blocks(self):
+        rows = [trade("2026-12-10T14:31:00Z", 25000), {**trade("2026-12-10T14:32:00Z", 90000), "u": "canceled"},
+                {**trade("2026-12-10T14:33:00Z", 500000), "c": ["W"]}, {**trade("2026-12-10T14:34:00Z", 40000), "c": ["4"]}]
+        with mock.patch("requests.get", return_value=page(rows)):
+            df, scanned = src.alpaca_block_trades("k", "s", "SPY", self.START, self.END, 10000)
+        self.assertEqual((list(df["size"]), scanned), ([25000], 4))
+
+    def test_rate_limit_waits_are_counted_per_page(self):
+        limited = mock.Mock(status_code=429, headers={})
+        pages = [limited] * 4 + [page([trade("2026-12-10T14:31:00Z", 25000)], "n1")] + [limited] * 4 + \
+                [page([trade("2026-12-10T15:31:00Z", 30000)])]
+        with mock.patch("requests.get", side_effect=pages), mock.patch("time.sleep") as sleep:
+            df, _ = src.alpaca_block_trades("k", "s", "SPY", self.START, self.END, 10000)
+        self.assertEqual((len(df), sleep.call_count), (2, 8))
+
     def test_an_http_error_is_source_unavailable_and_no_key_is_not_configured(self):
         with mock.patch("requests.get", return_value=mock.Mock(status_code=403)):
             with self.assertRaises(src.SourceUnavailable) as e:
@@ -70,6 +90,13 @@ class AlpacaTrades(unittest.TestCase):
             df, scanned = src.alpaca_block_trades("k", "s", "SPY", self.START, self.END, 10000)
         self.assertEqual((len(df), scanned), (0, 0))
         self.assertEqual(metrics.block_flow(df)["blocks"], 0)
+
+    def test_trades_without_blocks_count_the_scanned_trades(self):
+        with mock.patch("requests.get", return_value=page([trade("2026-12-10T14:31:00Z", 300)])):
+            df, scanned = src.alpaca_block_trades("k", "s", "SLV", self.START, self.END, 10000)
+        f = metrics.block_flow(df, scanned=scanned)
+        self.assertEqual((f["trades_captured"], f["blocks"]), (1, 0))
+        self.assertIn("no prints >=", f["reason"])
 
 
 class FlowSessions(unittest.TestCase):
@@ -101,11 +128,17 @@ class FlowSessions(unittest.TestCase):
         self.assertEqual(r["session"], "2026-12-09..2026-12-11")
         self.assertEqual(r["sessions_held"], 2)
         self.assertEqual(r["status"], "partial")
-        self.assertIn("2026-12-10", r["reason"])
+        self.assertIn("no blocks for 2026-12-10", r["reason"])
         self.assertEqual(r["off_exchange_share"], 1.0)
         self.assertEqual(len(df), 2)
 
-    def test_missing_latest_session_is_missing(self):
+    def test_a_failed_latest_fetch_keeps_the_stored_sessions(self):
+        self.store(self.frame([("2026-12-09T15:00:00Z", 600.0, 20000, "D")]))
+        r, df = collect.flow_sessions(self.conn, "SPY", None, self.sessions)
+        self.assertEqual((r["status"], r["sessions_held"], len(df)), ("partial", 1, 1))
+        self.assertIn("2026-12-11", r["reason"])
+
+    def test_nothing_stored_or_fetched_is_missing(self):
         r, df = collect.flow_sessions(self.conn, "SPY", None, self.sessions)
         self.assertEqual((r["status"], df), ("missing", None))
 

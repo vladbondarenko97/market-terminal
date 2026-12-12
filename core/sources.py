@@ -197,28 +197,36 @@ def alpaca_bars(s, key, secret, symbol, start, end):
 
 
 ALPACA_OFF_EXCHANGE = "D"      # SIP exchange code of FINRA ADF/TRF prints: trades reported off-exchange (dark pools, internalizers)
+# Prints that are not a regular trade at the time shown: average price (W), derivatively priced (4), qualified
+# contingent (7), contingent (V), prior reference price (P), official close/open reports (M, Q).
+# ponytail: one code set for both tapes; split per tape (`z`) if a CTA/UTP code clash shows up in the stored blocks
+ALPACA_NON_REGULAR = frozenset("W47VPMQ")
 
 
 def last_sessions(now=None, n=1):
     """The `n` latest complete NYSE sessions before today (New York), newest first, as (date, start, end): the
-    whole New York calendar day, extended hours included, in UTC."""
+    whole New York calendar day, extended hours included, in UTC. A session that ended under 15 minutes ago is
+    skipped (Alpaca's free plan refuses SIP data that recent)."""
     from core.market_calendar import NEW_YORK, is_trading_day
-    d, out = (now or datetime.now(timezone.utc)).astimezone(NEW_YORK).date(), []
+    now = now or datetime.now(timezone.utc)
+    d, out = now.astimezone(NEW_YORK).date(), []
     while len(out) < n:
         d -= timedelta(days=1)
         if is_trading_day(d):
             start = datetime(d.year, d.month, d.day, tzinfo=NEW_YORK)
             nxt = d + timedelta(days=1)
-            out.append((d, start.astimezone(timezone.utc),
-                        datetime(nxt.year, nxt.month, nxt.day, tzinfo=NEW_YORK).astimezone(timezone.utc)))
+            end = datetime(nxt.year, nxt.month, nxt.day, tzinfo=NEW_YORK).astimezone(timezone.utc)
+            if end <= now - timedelta(minutes=15):
+                out.append((d, start.astimezone(timezone.utc), end))
     return out
 
 
 def alpaca_block_trades(key, secret, symbol, start, end, min_size):
     """Every SIP (all-market) trade of `symbol` in [start, end) from Alpaca, keeping only prints of `min_size` shares
     or more, so a whole session pages through without holding the tape. The free plan allows SIP history whose end
-    is 15+ minutes old. Returns (frame, scanned): a UTC-indexed frame with price, size, side ("N": the tape has no
-    aggressor), exchange, conditions; scanned = trades read. Market data only: the keys are never used to trade."""
+    is 15+ minutes old. Corrected or cancelled prints (`u` set) and non-regular ones (ALPACA_NON_REGULAR) are not
+    blocks. Returns (frame, scanned): a UTC-indexed frame with price, size, side ("N": the tape has no aggressor),
+    exchange, conditions; scanned = trades read. Market data only: the keys are never used to trade."""
     import requests
     if not key or not secret:
         raise SourceUnavailable("alpaca", "not_configured", "ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY missing")
@@ -229,16 +237,18 @@ def alpaca_block_trades(key, secret, symbol, start, end, min_size):
             params["page_token"] = token
         r = requests.get(f"https://data.alpaca.markets/v2/stocks/{symbol}/trades", timeout=30, params=params,
                          headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret})
-        if r.status_code == 429 and waits < 5:      # free plan: 200 requests a minute
+        if r.status_code == 429 and waits < 5:      # free plan: 200 requests a minute; 5 waits per page
             waits += 1
-            time.sleep(15)
+            time.sleep(min(_num(r.headers.get("Retry-After")) or 15, 60))
             continue
+        waits = 0
         if r.status_code != 200:
             raise SourceUnavailable("alpaca", f"http_{r.status_code}", f"{symbol} trades {start:%Y-%m-%d}")
         body = r.json()
         trades = body.get("trades") or []
         scanned += len(trades)
-        rows += [t for t in trades if (t.get("s") or 0) >= min_size]
+        rows += [t for t in trades if (t.get("s") or 0) >= min_size and not t.get("u")
+                 and not ALPACA_NON_REGULAR.intersection(t.get("c") or [])]
         token = body.get("next_page_token")
         if not token:
             break

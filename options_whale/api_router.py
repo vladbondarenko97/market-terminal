@@ -470,20 +470,52 @@ def build_darkpool_payload(ticker, trades):
     }
 
 
+_DARKPOOL_CACHE = {}       # (ticker, session date) -> (blocks, scanned): a past session never changes
+
+
+def _stored_session_blocks(ticker, start, end):
+    """The block prints a pipeline run stored for `ticker` in the session, or None when there are none."""
+    from core import collect
+    conn = _open_readonly()
+    if conn is None:
+        return None
+    try:
+        df = collect.stored_blocks(conn, ticker, start, end)
+    except sqlite3.OperationalError as exc:
+        if _uninitialised(exc):
+            return None
+        raise
+    finally:
+        conn.close()
+    return df if len(df) else None
+
+
+def _live_session_blocks(ticker, day, start, end):
+    key = (ticker, day)
+    if key not in _DARKPOOL_CACHE:
+        if not (config.ALPACA_API_KEY_ID and config.ALPACA_API_SECRET_KEY):
+            raise ApiError("ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are not set in .env, so the dark pool panels "
+                           "are unavailable", 503)
+        if len(_DARKPOOL_CACHE) > 64:
+            _DARKPOOL_CACHE.clear()
+        _DARKPOOL_CACHE[key] = src.alpaca_block_trades(config.ALPACA_API_KEY_ID, config.ALPACA_API_SECRET_KEY, ticker,
+                                                       start, end, metrics.BLOCK_MIN_SIZE)
+    return _DARKPOOL_CACHE[key]
+
+
 @app.route('/api/darkpool')
 @guarded("Dark pool request", 502)
 def get_dark_pool_profile():
     ticker = ticker_arg()
 
-    if not (config.ALPACA_API_KEY_ID and config.ALPACA_API_SECRET_KEY):
-        raise ApiError("ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are not set in .env, so the dark pool panels are "
-                       "unavailable", 503)
-    # The latest complete session from the SIP tape (Alpaca's free plan serves SIP history older than 15 minutes).
-    _, start_time, end_time = src.last_sessions()[0]
-    df, _ = src.alpaca_block_trades(config.ALPACA_API_KEY_ID, config.ALPACA_API_SECRET_KEY, ticker, start_time,
-                                    end_time, metrics.BLOCK_MIN_SIZE)
-    if df.empty:
-        raise ApiError("No block trades found in the latest session.", 404)
+    # The latest complete session. Blocks a pipeline run already stored (SPY, SLV) are read from the lake; any
+    # other ticker pages the SIP tape once per session (Alpaca's free plan: history older than 15 minutes).
+    day, start_time, end_time = src.last_sessions()[0]
+    df = _stored_session_blocks(ticker, start_time, end_time)
+    if df is None:
+        df, scanned = _live_session_blocks(ticker, day, start_time, end_time)
+        if not scanned:
+            raise ApiError("No trades found in the latest session.", 404)
 
     # 2. THE FILTER, THE MATH AND THE SENTIMENT: the pipeline's block-flow definition
     payload = build_darkpool_payload(ticker, df)
@@ -1646,7 +1678,7 @@ def api_help():
       </parameters>
     </endpoint>
     <endpoint method="GET" path="/api/darkpool" format="json" source="live">
-      <description>Block trades (size 10,000 or more) in the last completed trading session from the SIP tape (Alpaca, free plan): volume, notional, VWAP, off_exchange_share (block volume printed with SIP exchange code D, FINRA ADF/TRF), bias and the 5 latest prints with an off_exchange flag. The tape has no aggressor side, so print sides are UNKNOWN and sentiment.method is vwap_heuristic (core/metrics.py block_flow). Needs ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY (503 without them).</description>
+      <description>Block trades (size 10,000 or more) in the last completed trading session from the SIP tape (Alpaca, free plan): volume, notional, VWAP, off_exchange_share (block volume printed with SIP exchange code D, FINRA ADF/TRF), bias and the 5 latest prints with an off_exchange flag. The tape has no aggressor side, so print sides are UNKNOWN and sentiment.method is vwap_heuristic (core/metrics.py block_flow). SPY and SLV come from the blocks the pipeline stored for the session; other tickers are fetched once per session and need ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY (503 without them).</description>
       <parameters>
         <param name="ticker" type="string" default="SPY" />
       </parameters>

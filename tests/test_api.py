@@ -691,10 +691,13 @@ class DarkPool(ApiCase):
     def test_no_block_sized_prints_gives_none(self):
         self.assertIsNone(api_router.build_darkpool_payload("SPY", trades_frame([(100.0, 500, "B")])))
 
-    def mock_alpaca(self, frame):
+    def mock_alpaca(self, frame, scanned=None):
         mock.patch.object(config, "ALPACA_API_KEY_ID", "k").start()
         mock.patch.object(config, "ALPACA_API_SECRET_KEY", "s").start()
-        return mock.patch.object(api_router.src, "alpaca_block_trades", return_value=(frame, len(frame))).start()
+        mock.patch.object(api_router, "_stored_session_blocks", return_value=None).start()
+        mock.patch.dict(api_router._DARKPOOL_CACHE, clear=True).start()
+        return mock.patch.object(api_router.src, "alpaca_block_trades",
+                                 return_value=(frame, len(frame) if scanned is None else scanned)).start()
 
     def test_route_success_and_empty_window(self):
         fetch = self.mock_alpaca(trades_frame([(100.0, 20000, "B"), (101.0, 12000, "A")]))
@@ -707,10 +710,23 @@ class DarkPool(ApiCase):
         body = self.get_json("/api/darkpool")
         self.assertEqual((body["status"], body["data"]), ("success", None))
 
-        self.mock_alpaca(trades_frame([]))
+        self.mock_alpaca(trades_frame([]), scanned=80000)        # trades, none of them a block: success, no data
+        body = self.get_json("/api/darkpool")
+        self.assertEqual((body["status"], body["data"]), ("success", None))
+
+        self.mock_alpaca(trades_frame([]))                         # no trade at all: 404
         r = self.client.get("/api/darkpool")
         self.assertEqual(r.status_code, 404)
         self.assertEqual(r.get_json()["status"], "error")
+
+    def test_a_session_is_fetched_once_and_stored_blocks_need_no_key(self):
+        fetch = self.mock_alpaca(trades_frame([(100.0, 20000, "N")]))
+        self.get_json("/api/darkpool?ticker=IWM")
+        self.get_json("/api/darkpool?ticker=IWM")
+        self.assertEqual(fetch.call_count, 1)
+        mock.patch.object(config, "ALPACA_API_KEY_ID", "").start()
+        mock.patch.object(api_router, "_stored_session_blocks", return_value=trades_frame([(100.0, 30000, "N")])).start()
+        self.assertEqual(self.get_json("/api/darkpool?ticker=SPY")["data"]["total_block_volume"], 30000)
 
     def test_sip_prints_carry_the_off_exchange_flag(self):
         frame = trades_frame([(100.0, 20000, "N"), (101.0, 30000, "N")])
@@ -723,6 +739,8 @@ class DarkPool(ApiCase):
 
     def test_without_a_key_the_server_runs_and_darkpool_answers_503(self):
         mock.patch.object(config, "ALPACA_API_KEY_ID", "").start()
+        mock.patch.object(api_router, "_stored_session_blocks", return_value=None).start()
+        mock.patch.dict(api_router._DARKPOOL_CACHE, clear=True).start()
         r = self.client.get("/api/darkpool")
         self.assertEqual(r.status_code, 503)
         self.assertIn("ALPACA_API_KEY_ID", r.get_json()["message"])
@@ -731,6 +749,8 @@ class DarkPool(ApiCase):
     def test_a_provider_failure_is_a_502_without_the_provider_text(self):
         mock.patch.object(config, "ALPACA_API_KEY_ID", "k").start()
         mock.patch.object(config, "ALPACA_API_SECRET_KEY", "s").start()
+        mock.patch.object(api_router, "_stored_session_blocks", return_value=None).start()
+        mock.patch.dict(api_router._DARKPOOL_CACHE, clear=True).start()
         mock.patch.object(api_router.src, "alpaca_block_trades", side_effect=RuntimeError("401 key=SECRET-KEY")).start()
         r = self.client.get("/api/darkpool")
         self.assertEqual(r.status_code, 502)

@@ -367,8 +367,10 @@ def model_features_xml(root, ctx):
     # 9. block flow (proxy)
     for key in ("SPY", "SLV", "SPY_5d"):
         f = ctx["flow"].get(key) or {}
+        sip = f.get("source") == "alpaca:sip"          # snapshots before block_flow_v3 render as they did
         fe = _el(mf, "block_flow", key=key, session=f.get("session"), status=f.get("status"), reason=f.get("reason"),
-                 dataset=f.get("source"), venue_evidence=f.get("venue_evidence"), min_block=(f.get("min_block_size"), "int"),
+                 dataset=f["source"] if sip else "DBEQ.BASIC",
+                 venue_evidence=f.get("venue_evidence") if sip else "not verified", min_block=(f.get("min_block_size"), "int"),
                  off_exchange_share=f.get("off_exchange_share"), trades_scanned=(f.get("trades_scanned"), "int"),
                  trades_captured=(f.get("trades_captured"), "int"), limit_hit=f.get("limit_hit"),
                  blocks=(f.get("blocks"), "int"), block_volume=(f.get("block_volume"), "int"),
@@ -919,11 +921,13 @@ def market_brief_text(ctx):
                    "convention": metrics.GEX_PARAMS["convention"], "status": gx.get("status") or o.get("status", "missing"),
                    "reason": gx.get("reason") or o.get("reason")}
     f = ctx["flow"]["SPY"]
+    sip = f.get("source") == "alpaca:sip"              # snapshots before block_flow_v3 render as they did
     dp_payload = {"status": f.get("status"), "reason": f.get("reason"), "label": f.get("label"),
                   "venue_evidence": f.get("venue_evidence"), "session": f.get("session"),
                   "data": {"ticker": "SPY", "total_block_volume": f.get("block_volume"),
                            "total_notional_usd": f.get("block_notional"), "largest_single_block": f.get("largest_block"),
-                           "vwap_price": f.get("block_vwap"), "off_exchange_share": f.get("off_exchange_share"),
+                           "vwap_price": f.get("block_vwap"),
+                           **({"off_exchange_share": f.get("off_exchange_share")} if sip else {}),
                            "sentiment": {"bias": f.get("bias"), "method": f.get("bias_method"),
                                          "aggressor_known_share": f.get("aggressor_known_share"),
                                          "buy_aggressor_volume": f.get("buy_aggressor_volume"),
@@ -1016,7 +1020,7 @@ def market_brief_text(ctx):
 🧠 GEX DATA (Options Engine):
 {_json_block(gex_payload)}
 
-🌊 BLOCK-FLOW DATA (legacy "Dark Pool"; SIP tape via Alpaca, exchange D = off-exchange):
+🌊 BLOCK-FLOW DATA (legacy "Dark Pool"; {'SIP tape via Alpaca, exchange D = off-exchange' if sip else 'DBEQ.BASIC, venue not verified'}):
 {_json_block(dp_payload)}
 
 ⚔️ THE BATTLEFIELD (Advanced Technicals):

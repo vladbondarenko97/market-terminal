@@ -42,7 +42,7 @@ def _next_weekday(yyyymmdd):
     return d.strftime("%Y%m%d")
 
 
-def _volume_files_held(conn, have_trade):
+def _volume_files_held(conn, have_trade, today=None):
     """CME names daily_volume_YYYYMMDD after the publication date, which is the business day after the trade date
     inside the file. Return the listing (file) dates already held, so none of them is downloaded again:
     - the next weekday after each stored trade date (covers history whose original file name is unknown; a holiday
@@ -50,8 +50,9 @@ def _volume_files_held(conn, have_trade):
     - the names of workbooks the lake captured (payload request or origin path);
     - the names of files an earlier run downloaded successfully (the fetch log), even when the workbook was a
       duplicate of content already stored under another name;
-    - the names of files rejected in two or more earlier runs (an archived workbook the parser cannot read, such as
-      the 2022 layout without "Total Volume"): the same bytes again, at about a minute each. One rejection is retried."""
+    - the names of files more than 30 days old that were rejected in two or more earlier runs (an archived workbook
+      the parser cannot read, such as the 2022 layout without "Total Volume"): the same bytes again, at about a
+      minute each. A newer file, or one rejected once, is retried (a provisional file or a parser fix can change it)."""
     held = {_next_weekday(t) for t in have_trade}
     for request_json, origin_path, source_date in conn.execute(
             "SELECT request_json, origin_path, source_date FROM v2_payloads "
@@ -63,12 +64,17 @@ def _volume_files_held(conn, have_trade):
         m = re.search(r"daily_volume_(\d{8})\.xlsx", origin_path or "")
         if m and m.group(1) != (source_date or "")[:10].replace("-", ""):
             held.add(m.group(1))
+    for (request_json,) in conn.execute("SELECT request_json FROM v2_fetch_log WHERE source = 'cme_volume' "
+                                        "AND outcome = 'ok'"):
+        m = re.search(r"daily_volume_(\d{8})\.xlsx", request_json or "")
+        if m:
+            held.add(m.group(1))
+    stale = ((today or date.today()) - timedelta(days=30)).strftime("%Y%m%d")
     for (request_json,) in conn.execute(
-            "SELECT request_json FROM v2_fetch_log WHERE source = 'cme_volume' AND outcome = 'ok' UNION "
             "SELECT request_json FROM v2_fetch_log WHERE source = 'cme_volume' AND outcome = 'rejected' "
             "GROUP BY request_json HAVING COUNT(DISTINCT run_id) >= 2"):
         m = re.search(r"daily_volume_(\d{8})\.xlsx", request_json or "")
-        if m:
+        if m and m.group(1) < stale:
             held.add(m.group(1))
     return held
 
@@ -297,30 +303,36 @@ def collect_flow(session, symbol, sess):
                                              start, end, metrics.BLOCK_MIN_SIZE)
     except SourceUnavailable as e:
         return {**metrics.block_flow(None), **meta, "reason": str(e)}, None
-    return {**metrics.block_flow(df), **meta, "payload_id": pid, "trades_scanned": scanned}, df
+    return {**metrics.block_flow(df, scanned=scanned), **meta, "payload_id": pid, "trades_scanned": scanned}, df
+
+
+def stored_blocks(conn, symbol, start, end):
+    """Block prints earlier runs stored for `symbol` in [start, end) from the current feed, as a trades frame."""
+    rows = conn.execute("SELECT observed_at, value_json FROM v2_observations WHERE metric_id = 'trade.block' "
+                        "AND entity = ? AND source = ? AND observed_at >= ? AND observed_at < ? ORDER BY observed_at",
+                        (symbol, FLOW_SOURCE, start.isoformat(), end.isoformat())).fetchall()
+    return pd.DataFrame([json.loads(v) for _, v in rows], columns=["price", "size", "exchange", "conditions", "side"],
+                        index=pd.to_datetime([t for t, _ in rows], utc=True, format="ISO8601"))
 
 
 def flow_sessions(conn, symbol, latest, sessions):
-    """Block flow over `sessions` (newest first): the latest session's fetched blocks (`latest`) plus the blocks
-    earlier runs stored for the older sessions (`trade.block` observations from the same feed). Older sessions with
-    no stored block are named in the reason and make the status partial."""
+    """Block flow over `sessions` (newest first): the latest session's fetched blocks (`latest`; None when the fetch
+    failed) plus the blocks earlier runs stored for the older sessions. Sessions with no block are named in the
+    reason and make the status partial."""
     first, last = sessions[-1], sessions[0]
     meta = {"symbol": symbol, "source": FLOW_SOURCE, "session": f"{first[0]}..{last[0]}",
             "window": [first[1].isoformat(), last[2].isoformat()]}
-    if latest is None:
-        return {**metrics.block_flow(None), **meta, "reason": f"latest session {last[0]} missing"}, None
-    rows = conn.execute("SELECT observed_at, value_json FROM v2_observations WHERE metric_id = 'trade.block' "
-                        "AND entity = ? AND source = ? AND observed_at >= ? AND observed_at < ?",
-                        (symbol, FLOW_SOURCE, first[1].isoformat(), last[1].isoformat())).fetchall()
-    old = pd.DataFrame([json.loads(v) for _, v in rows], columns=latest.columns,
-                       index=pd.to_datetime([t for t, _ in rows], utc=True, format="ISO8601"))
-    df = pd.concat([old, latest]).sort_index() if len(old) else latest
-    held = set(old.index.tz_convert(NEW_YORK).date) | {last[0]}
+    old = stored_blocks(conn, symbol, first[1], last[1])
+    parts = [x for x in (old, latest) if x is not None and len(x)]
+    if not parts:
+        return {**metrics.block_flow(None), **meta, "reason": f"no blocks stored or fetched for {meta['session']}"}, None
+    df = pd.concat(parts).sort_index()
+    held = set(df.index.tz_convert(NEW_YORK).date)
     gaps = [d.isoformat() for d, _, _ in sessions if d not in held]
     r = {**metrics.block_flow(df), **meta, "sessions_held": len(sessions) - len(gaps)}
     if gaps and r.get("status") != "missing":
         r["status"] = "partial"
-        r["reason"] = "; ".join(x for x in (r.get("reason"), f"no stored blocks for {', '.join(gaps)}") if x)
+        r["reason"] = "; ".join(x for x in (r.get("reason"), f"no blocks for {', '.join(gaps)}") if x)
     return r, df
 
 
