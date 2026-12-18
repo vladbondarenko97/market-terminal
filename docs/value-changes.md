@@ -49,6 +49,7 @@ Each run also stores `code_version` (the short git commit, with `-dirty` if the 
 
 Newest first, then the changes that came with the v2 pipeline.
 
+- **Bitcoin price no longer read from a stopped chart store** (`bitcoin_v1`, 2026-12-17): `bitcoin.price` (and `bitcoin.history.price`) uses Coin Metrics PriceUSD whenever its newest day is later than the stored BTC-USD daily bars (before: only when the bars were missing or shorter than 1,400 days). The Mac's chart store stopped on 2026-11-16 when the CHART tab moved to Oracle, so runs from then to this fix show the 2026-11-15 close ($65,305) as the price and compute the drawdown, 200-week MA comparison, Mayer multiple and 30-day return from it. `bitcoin.price.status` is now `stale` (with a `reason`) when the newest close is more than 3 days old, as `bitcoin.onchain` already was.
 - **Block flow from the SIP tape** (`block_flow_v3`, 2026-12-12): `flow.SPY`, `flow.SLV`, `flow.SPY_5d` and
   `/api/darkpool` read Alpaca's free SIP trades (every US venue) instead of Databento `DBEQ.BASIC` (a few exchanges;
   the account answered HTTP 402 from 2026-11-13, so those blocks were `missing` until this change). What changes

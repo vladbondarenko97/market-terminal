@@ -54,7 +54,8 @@ def price_cycle(closes, today, source):
     if closes is None or not len(closes):
         return missing("no BTC-USD daily bars")
     px, ath = float(closes.iloc[-1]), float(closes.max())
-    out = {"status": "fresh", "source": source, "as_of": closes.index[-1].date().isoformat(), "price": px, "ath": ath,
+    last = closes.index[-1].date()
+    out = {"status": "fresh" if (today - last).days <= 3 else "stale", "source": source, "as_of": last.isoformat(), "price": px, "ath": ath,
            "ath_date": closes.idxmax().date().isoformat(), "drawdown_pct": (px / ath - 1) * 100, "halving": halving_clock(today),
            "ma_200w": None, "ma_200d": None, "mayer": None, "price_vs_ma_200w_pct": None, "missing": {}}
     if len(closes) >= MA_DAYS:
@@ -69,6 +70,8 @@ def price_cycle(closes, today, source):
         out["missing"]["mayer"] = f"{len(closes)} daily closes stored; the 200-day MA needs 200"
     if len(closes) > 30:
         out["return_30d_pct"] = (px / float(closes.iloc[-31]) - 1) * 100
+    if out["status"] == "stale":
+        out["reason"] = f"newest daily close is {last}"
     return out
 
 
@@ -519,8 +522,10 @@ def collect(conn, session, run_id, today, chaos=None, vix_ratio=None):
             bc.close()
     except Exception as e:
         errors["bars"] = f"{type(e).__name__}: {e}"
-    if (closes is None or len(closes) < MA_DAYS) and df is not None and df["price"].notna().any():
-        closes, source = df["price"].dropna(), "Coin Metrics PriceUSD (stored BTC-USD bars are missing or shorter than 1,400 days)"
+    cm_px = df["price"].dropna() if df is not None else None
+    if cm_px is not None and len(cm_px) and (closes is None or len(closes) < MA_DAYS or closes.index[-1] < cm_px.index[-1]):
+        # the Mac's chart store stopped on 2026-11-16 when the CHART tab moved to Oracle (CHART_REMOTE): never let old bars win
+        closes, source = cm_px, "Coin Metrics PriceUSD (stored BTC-USD bars are missing, shorter than 1,400 days or older than Coin Metrics)"
     blk["price"] = price_cycle(closes, today, source) if closes is not None else missing(errors.get("coinmetrics") or "no BTC-USD daily bars stored and Coin Metrics unavailable")
     blk["onchain"] = onchain(df, today) if df is not None else missing(errors.get("coinmetrics", "Coin Metrics unavailable"))
 
