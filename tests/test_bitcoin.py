@@ -347,6 +347,12 @@ class Collect(unittest.TestCase):
         blk = B.collect(conn, s, "t", TODAY)
         self.assertEqual((blk["price"]["as_of"], blk["price"]["status"], blk["price"]["price"]), ("2026-11-19", "fresh", 599.0))
         self.assertTrue(blk["price"]["source"].startswith("Coin Metrics"))
+        stale = dict(blk, price=dict(blk["price"], status="stale", reason="newest daily close is 2026-11-15"))
+        b1 = next(r for r in B.rows_of(stale) if r["id"] == "b1")
+        self.assertEqual((b1["status"], b1["reason"]), ("missing", "newest daily close is 2026-11-15"))
+        one_day = old.set_axis(old.index + pd.Timedelta(days=48))           # bars end 2026-11-18, Coin Metrics 2026-11-19: bars keep the source
+        with mock.patch.object(bars, "read_bars", return_value=one_day):
+            self.assertTrue(B.collect(conn, SourceSession(conn, "t2"), "t2", TODAY)["price"]["source"].startswith("stored"))
         p = B.price_cycle(daily(list(range(1, 301)), end="2026-11-15"), TODAY, "t")
         self.assertEqual(p["status"], "stale")
         self.assertIn("2026-11-15", p["reason"])

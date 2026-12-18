@@ -32,7 +32,7 @@ When you change how a stored value is computed:
 | `FANS_VERSION` (`core/fans.py`) | `fans_v2` | Scenario fans (`fans` snapshot block) and the `kronos_fan_v2` / `baseline_fan_v1` forecast log rows |
 | `CHAOS_VERSION` (`core/chaos.py`) | `chaos_v1` | Chaos / Peace index (card 14) |
 | `STUDY_VERSION` (`core/chaos.py`) | `regime_study_v2` | The regime study of card 14 (`chaos.long.study`: base rates, early-warning onsets) |
-| `BITCOIN_VERSION` (`core/bitcoin.py`) | `bitcoin_v1` | BITCOIN tab block: price and cycle, on-chain, leverage, flows, checklist rows and verdict |
+| `BITCOIN_VERSION` (`core/bitcoin.py`) | `bitcoin_v2` | BITCOIN tab block: price and cycle, on-chain, leverage, flows, checklist rows and verdict |
 | `REGIME_VERSION` (`core/regime.py`) | `regime_v2` | R · Market Regime / Shock Reader block (`regime`): the regime, its readings, the forced-selling rows, the playbook rows and THE READ |
 | `FLOWPROJ_VERSION` (`core/flowproj.py`) | `flowproj_v1` | The forced-flow projection of card R (`regime.flow_projection`): price scenarios, 30-session time paths, the rebuilt daily history |
 | `FEDOPS_VERSION` (`core/fedops.py`) | `fed_ops_v4` | Fed / Treasury operations block and its summaries (card 15) |
@@ -49,7 +49,7 @@ Each run also stores `code_version` (the short git commit, with `-dirty` if the 
 
 Newest first, then the changes that came with the v2 pipeline.
 
-- **Bitcoin price no longer read from a stopped chart store** (`bitcoin_v1`, 2026-12-17): `bitcoin.price` (and `bitcoin.history.price`) uses Coin Metrics PriceUSD whenever its newest day is later than the stored BTC-USD daily bars (before: only when the bars were missing or shorter than 1,400 days). The Mac's chart store stopped on 2026-11-16 when the CHART tab moved to Oracle, so runs from then to this fix show the 2026-11-15 close ($65,305) as the price and compute the drawdown, 200-week MA comparison, Mayer multiple and 30-day return from it. `bitcoin.price.status` is now `stale` (with a `reason`) when the newest close is more than 3 days old, as `bitcoin.onchain` already was.
+- **Bitcoin price no longer read from a stopped chart store** (`bitcoin_v2`, 2026-12-17): `bitcoin.price` (and `bitcoin.history.price`) uses Coin Metrics PriceUSD whenever its newest day is more than a day later than the stored BTC-USD daily bars (before: only when the bars were missing or shorter than 1,400 days). The Mac's chart store stopped on 2026-11-16 when the CHART tab moved to Oracle, so runs from then to this fix show the 2026-11-15 close ($65,305) as the price and compute the drawdown, 200-week MA comparison, Mayer multiple and 30-day return from it. `bitcoin.price.status` is now `stale` (with a `reason`) when the newest close is more than 3 days old, as `bitcoin.onchain` already was. A `stale` price or on-chain part now leaves the checklist rows built from it `missing` with its reason (before: they were graded on the old values), and makes the block `partial`.
 - **Block flow from the SIP tape** (`block_flow_v3`, 2026-12-12): `flow.SPY`, `flow.SLV`, `flow.SPY_5d` and
   `/api/darkpool` read Alpaca's free SIP trades (every US venue) instead of Databento `DBEQ.BASIC` (a few exchanges;
   the account answered HTTP 402 from 2026-11-13, so those blocks were `missing` until this change). What changes

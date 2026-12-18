@@ -16,7 +16,7 @@ import pandas as pd
 from core import lake
 from core import sources as src
 
-BITCOIN_VERSION = "bitcoin_v1"      # v1: MVRV Z = (market cap - realized cap) / expanding stdev of market cap; realized cap = market cap / MVRV
+BITCOIN_VERSION = "bitcoin_v2"      # v2: the price comes from whichever store is newer and an old close is stale (not graded); v1: MVRV Z = (market cap - realized cap) / expanding stdev of market cap; realized cap = market cap / MVRV
 CM_START = "2009-01-03"             # the genesis block; Coin Metrics' daily history starts here
 MA_WEEKS = 200
 MA_DAYS = MA_WEEKS * 7              # 200-week MA = mean of the last 1,400 daily closes
@@ -345,6 +345,7 @@ def _need(rid, side, name, trigger, why):
 def rows_of(blk, chaos=None, vix_ratio=None):
     """The 11 checklist rows (6 bottom, 5 top) from the block's parts. A part that is missing makes its rows missing with its reason."""
     pc, oc, lv, fl = blk.get("price") or {}, blk.get("onchain") or {}, blk.get("leverage") or {}, blk.get("flows") or {}
+    pc, oc = ({"reason": p["reason"]} if p.get("status") == "stale" else p for p in (pc, oc))     # an old close or on-chain day grades nothing
     fu, ib = lv.get("funding") or {}, fl.get("ibit") or {}
     rows = []
 
@@ -523,9 +524,10 @@ def collect(conn, session, run_id, today, chaos=None, vix_ratio=None):
     except Exception as e:
         errors["bars"] = f"{type(e).__name__}: {e}"
     cm_px = df["price"].dropna() if df is not None else None
-    if cm_px is not None and len(cm_px) and (closes is None or len(closes) < MA_DAYS or closes.index[-1] < cm_px.index[-1]):
-        # the Mac's chart store stopped on 2026-11-16 when the CHART tab moved to Oracle (CHART_REMOTE): never let old bars win
-        closes, source = cm_px, "Coin Metrics PriceUSD (stored BTC-USD bars are missing, shorter than 1,400 days or older than Coin Metrics)"
+    if cm_px is not None and len(cm_px) and (closes is None or len(closes) < MA_DAYS or closes.index[-1] < cm_px.index[-1] - pd.Timedelta(days=1)):
+        # the Mac's chart store stopped on 2026-11-16 when the CHART tab moved to Oracle (CHART_REMOTE): old bars never win;
+        # a one-day lag is normal (the two stores publish at different hours), so it does not flip the source between runs
+        closes, source = cm_px, "Coin Metrics PriceUSD (stored BTC-USD bars are missing, shorter than 1,400 days or more than a day older than Coin Metrics)"
     blk["price"] = price_cycle(closes, today, source) if closes is not None else missing(errors.get("coinmetrics") or "no BTC-USD daily bars stored and Coin Metrics unavailable")
     blk["onchain"] = onchain(df, today) if df is not None else missing(errors.get("coinmetrics", "Coin Metrics unavailable"))
 
@@ -567,7 +569,8 @@ def collect(conn, session, run_id, today, chaos=None, vix_ratio=None):
     blk["history"] = history(closes, df, today) if closes is not None and df is not None else {}
     parts = [blk["price"], blk["onchain"], *(v for g in ("leverage", "flows") for k, v in blk[g].items() if k != "status")]
     got = sum(p.get("status") != "missing" for p in parts)
-    blk["status"] = "missing" if not got else "fresh" if got == len(parts) else "partial"
+    full = sum(p.get("status") not in ("missing", "stale") for p in parts)
+    blk["status"] = "missing" if not got else "fresh" if full == len(parts) else "partial"
     blk["reason"] = None if got else "no Bitcoin source answered"
     blk["source_errors"] = errors
     blk["note"] = "Conditions and their measured history, not a trade call or financial advice."
