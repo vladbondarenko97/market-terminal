@@ -335,6 +335,28 @@ class Collect(unittest.TestCase):
         n = conn.execute("SELECT COUNT(*) FROM v2_observations WHERE metric_id = ?", (B.IBIT_OBS,)).fetchone()[0]
         self.assertEqual(n, 1)                                                   # the same as-of day is not stored twice
 
+    def test_old_chart_bars_lose_to_newer_coin_metrics_and_old_closes_are_stale(self):
+        from core import bars
+        conn, s = session()
+        old = pd.DataFrame({"close": np.arange(1.0, 1501.0)}, index=pd.date_range(end="2026-10-01", periods=1500, freq="D"))
+        patches = self.faked(self.cm(), None) + [mock.patch.object(bars, "connect_readonly", return_value=mock.Mock()),
+                                                 mock.patch.object(bars, "read_bars", return_value=old)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        blk = B.collect(conn, s, "t", TODAY)
+        self.assertEqual((blk["price"]["as_of"], blk["price"]["status"], blk["price"]["price"]), ("2026-11-19", "fresh", 599.0))
+        self.assertTrue(blk["price"]["source"].startswith("Coin Metrics"))
+        stale = dict(blk, price=dict(blk["price"], status="stale", reason="newest daily close is 2026-11-15"))
+        b1 = next(r for r in B.rows_of(stale) if r["id"] == "b1")
+        self.assertEqual((b1["status"], b1["reason"]), ("missing", "newest daily close is 2026-11-15"))
+        one_day = old.set_axis(old.index + pd.Timedelta(days=48))           # bars end 2026-11-18, Coin Metrics 2026-11-19: bars keep the source
+        with mock.patch.object(bars, "read_bars", return_value=one_day):
+            self.assertTrue(B.collect(conn, SourceSession(conn, "t2"), "t2", TODAY)["price"]["source"].startswith("stored"))
+        p = B.price_cycle(daily(list(range(1, 301)), end="2026-11-15"), TODAY, "t")
+        self.assertEqual(p["status"], "stale")
+        self.assertIn("2026-11-15", p["reason"])
+
     def test_a_failing_source_leaves_its_part_missing_and_the_rest_alone(self):
         conn, s = session()
         patches = self.faked(self.cm(), None)

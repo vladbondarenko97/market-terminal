@@ -66,7 +66,7 @@ function btcPrice(d) {
         ${kpi('200-week MA', btcNum(p.ma_200w, 0, '$'), p.price_vs_ma_200w_pct == null ? '' : `price ${fcPct(p.price_vs_ma_200w_pct)} vs it`)}
         ${kpi('Realized price', btcNum((d.onchain || {}).realized_price, 0, '$'), 'on-chain average cost')}${kpi('Mayer multiple', btcNum(p.mayer, 2), 'price / 200-day MA')}
         ${kpi('Halving clock', `${btcNum(h.days_since)} d since`, `next about ${fcEsc(h.next_estimate)} (estimate, ${btcNum(h.days_to_next)} d)`)}</div>
-        ${btcNote(p, ['ma_200w', 'mayer'])}
+        ${p.status === 'stale' ? `<div class="fc-warn">Stale: ${fcEsc(p.reason)}</div>` : ''}${btcNote(p, ['ma_200w', 'mayer'])}
         ${BTC.hist ? '<div class="fc-chart fc-chart-tall"><canvas id="b2Chart"></canvas></div>' : btcMissing(null, 'History chart')}
         <div class="fc-note">Price source: ${fcEsc(p.source)}. 200-week MA = mean of the last 1,400 daily closes. Past cycle bottoms are not marked yet.</div>`;
     const H = BTC.hist;
