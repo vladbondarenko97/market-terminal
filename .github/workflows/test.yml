@@ -4,8 +4,13 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "23 11 * * *"      # once a day (11:23 UTC): requirements.txt is unpinned, so a new release of a dependency can break the suite
+    - cron: "23 11 * * 1"      # weekly (Mon 11:23 UTC): requirements.txt is unpinned, so a new release of a dependency can break the suite
   workflow_dispatch:
+# main-push runs gate the CD (oracle/market-deploy.sh wants `test` and `image` green on the exact main sha): no paths filter here
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit:
     runs-on: ubuntu-latest
